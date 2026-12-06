@@ -135,7 +135,7 @@
           <div class="row-gap"><button class="btn" id="btn-suggest">Proponi 50/30/20</button><button class="btn primary" id="btn-save-budgets">Salva</button></div></div>
         <div class="table-wrap">
           <table class="table" id="budget-table">
-            <thead><tr><th>Categoria</th><th class="num">Media 3 mesi</th><th class="num">Limite €</th><th>Mese corrente</th></tr></thead>
+            <thead><tr><th>Categoria</th><th class="num">Media 3 mesi</th><th class="num">Limite <span class="cur">CHF</span></th><th>Mese corrente</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -159,8 +159,8 @@
           <div class="form-grid">
             <label>Nome <input name="name" required maxlength="80" placeholder="Fondo emergenza, auto, casa…"></label>
             <label>Tipo <select name="kind"><option value="goal">Risparmio</option><option value="investment">Investimento</option></select></label>
-            <label>Obiettivo € <input name="target" type="number" min="1" step="1" required></label>
-            <label>Già accantonati € <input name="saved" type="number" min="0" step="1" value="0"></label>
+            <label><span>Obiettivo (<span class="cur">CHF</span>)</span> <input name="target" type="number" min="1" step="1" required></label>
+            <label><span>Già accantonati (<span class="cur">CHF</span>)</span> <input name="saved" type="number" min="0" step="1" value="0"></label>
             <label>Scadenza <input name="deadline" type="date"></label>
             <label>Priorità <select name="priority"><option value="1">1 · massima</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5 · minima</option></select></label>
             <label>Rendimento atteso %/anno <input name="expected_return" type="number" min="0" max="30" step="0.1" value="0"></label>
@@ -171,9 +171,9 @@
       <div class="panel">
         <div class="panel-head"><h3>Simulatore PAC</h3></div>
         <div class="form-grid compact">
-          <label>Versamento mensile € <input type="number" id="pac-monthly" min="0" step="10" value="200"></label>
+          <label><span>Versamento mensile (<span class="cur">CHF</span>)</span> <input type="number" id="pac-monthly" min="0" step="10" value="200"></label>
           <label>Anni <input type="number" id="pac-years" min="1" max="60" value="15"></label>
-          <label>Capitale iniziale € <input type="number" id="pac-initial" min="0" step="100" value="0"></label>
+          <label><span>Capitale iniziale (<span class="cur">CHF</span>)</span> <input type="number" id="pac-initial" min="0" step="100" value="0"></label>
         </div>
         <div class="legend" id="pac-legend"></div>
         <div class="chart" id="chart-pac"></div>
@@ -195,21 +195,24 @@
       <div class="panel">
         <div class="panel-head"><h3>Collega una banca (open banking PSD2)</h3></div>
         <p class="muted" id="gc-hint">Accesso in sola lettura tramite GoCardless Bank Account Data: la banca ti chiede il consenso
-          direttamente sul suo sito, IronWallet non vede mai le tue credenziali.</p>
+          direttamente sul suo sito, IronWallet non vede mai le tue credenziali. Copre banche dell'UE e del Regno Unito:
+          <b>PostFinance non è raggiungibile così</b> (la Svizzera è fuori dalla PSD2), per lei usa l'import qui sotto.</p>
         <div id="gc-box">
           <input type="search" id="gc-search" placeholder="Cerca la tua banca (Intesa, UniCredit, Fineco, Poste…)">
           <ul class="list bank-list" id="gc-banks"></ul>
         </div>
       </div>
       <div class="panel span-2">
-        <div class="panel-head"><h3>Importa estratto conto (CSV)</h3></div>
-        <p class="muted">Esporta i movimenti in CSV dall'home banking o dall'app (PayPal, Satispay, Revolut, carte prepagate…).
-          Riconosco automaticamente le colonne più comuni (Data, Importo oppure Entrate/Uscite, Descrizione).</p>
+        <div class="panel-head"><h3>Importa estratto conto (CSV, camt.053, ZIP)</h3></div>
+        <p class="muted"><b>PostFinance</b>: in e-finance esporta i movimenti come CSV oppure scarica l'estratto conto in formato
+          <b>camt.053</b> (XML, più affidabile). <b>Revolut</b>: dall'app, Estratto conto → Excel/CSV; se hai più valute ogni valuta
+          diventa un conto separato e i cambi tra le tue tasche non contano come spese. Funziona con qualsiasi banca o app che esporti
+          CSV o camt (anche dentro uno ZIP). Reimportare lo stesso file non crea doppioni.</p>
         <form class="form-grid" id="csv-form">
-          <label>File CSV <input type="file" name="file" accept=".csv,.txt" required></label>
-          <label>Nome conto <input name="account_name" required placeholder="es. Conto Fineco"></label>
-          <label>Istituto/App <input name="institution" placeholder="es. Fineco"></label>
-          <label>Saldo attuale € <input name="balance" type="number" step="0.01"></label>
+          <label>File <input type="file" name="file" accept=".csv,.txt,.xml,.zip" required></label>
+          <label>Nome conto <input name="account_name" required placeholder="es. PostFinance conto privato"></label>
+          <label>Istituto/App <input name="institution" placeholder="es. PostFinance"></label>
+          <label>Saldo attuale (facoltativo) <input name="balance" type="number" step="0.01"></label>
           <button class="btn primary" type="submit">Importa</button>
         </form>
       </div>

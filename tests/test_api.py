@@ -73,3 +73,12 @@ def test_gocardless_requires_credentials():
     from ironwallet.connectors.gocardless import GoCardlessError
     with pytest.raises(GoCardlessError):
         GoCardlessConnector("", "").list_institutions()
+
+
+def test_concurrent_requests_share_the_database_safely(wallet):
+    from concurrent.futures import ThreadPoolExecutor
+    c = TestClient(create_app(wallet=wallet))
+    paths = ["/api/overview", "/api/anomalies", "/api/recurring", "/api/transactions", "/api/goals"] * 6
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda p: c.get(p).status_code, paths))
+    assert set(codes) == {200}

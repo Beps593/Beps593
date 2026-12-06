@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -37,8 +38,9 @@ CREATE TABLE IF NOT EXISTS transactions (
     id            TEXT PRIMARY KEY,
     account_id    TEXT NOT NULL,
     date          TEXT NOT NULL,
-    amount        REAL NOT NULL,          -- negative = uscita, positive = entrata
+    amount        REAL NOT NULL,          -- original amount; negative = uscita, positive = entrata
     currency      TEXT NOT NULL DEFAULT 'EUR',
+    amount_base   REAL,                   -- amount converted to the base currency
     description   TEXT NOT NULL DEFAULT '',
     counterparty  TEXT NOT NULL DEFAULT '',
     category      TEXT,
@@ -55,6 +57,14 @@ CREATE TABLE IF NOT EXISTS anomaly_reviews (
     status      TEXT NOT NULL,            -- 'ok' (legittima) | 'fraud' (contestata)
     reviewed_at TEXT NOT NULL,
     PRIMARY KEY (tx_id, kind)
+);
+
+CREATE TABLE IF NOT EXISTS fx_rates (
+    currency   TEXT NOT NULL,
+    base       TEXT NOT NULL,
+    to_base    REAL NOT NULL,           -- base-currency units per 1 unit of `currency`
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (currency, base)
 );
 
 CREATE TABLE IF NOT EXISTS budgets (
@@ -85,25 +95,34 @@ class Database:
         self.path = path or config.DB_PATH
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        # one connection shared by FastAPI's worker threads: every access goes through this lock
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(SCHEMA)
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(transactions)")}
+        if "amount_base" not in cols:  # databases created by v0.1
+            self._conn.execute("ALTER TABLE transactions ADD COLUMN amount_base REAL")
+            self._conn.commit()
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
-        try:
-            yield self._conn
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
+        with self._lock:
+            try:
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def query(self, sql: str, params: Iterable[Any] = ()) -> list[dict]:
-        return [dict(r) for r in self._conn.execute(sql, tuple(params)).fetchall()]
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, tuple(params)).fetchall()]
 
     def one(self, sql: str, params: Iterable[Any] = ()) -> dict | None:
-        row = self._conn.execute(sql, tuple(params)).fetchone()
+        with self._lock:
+            row = self._conn.execute(sql, tuple(params)).fetchone()
         return dict(row) if row else None
 
     # ---- connections -------------------------------------------------
@@ -165,20 +184,21 @@ class Database:
                 exists = c.execute("SELECT 1 FROM transactions WHERE id=?", (t["id"],)).fetchone()
                 if exists:
                     c.execute(
-                        """UPDATE transactions SET date=?, amount=?, currency=?, description=?, counterparty=?,
-                               pending=?, raw=?,
+                        """UPDATE transactions SET date=?, amount=?, amount_base=?, currency=?, description=?,
+                               counterparty=?, pending=?, raw=?,
                                category = CASE WHEN category_locked=1 THEN category ELSE ? END
                            WHERE id=?""",
-                        (t["date"], t["amount"], t.get("currency", "EUR"), t.get("description", ""),
-                         t.get("counterparty", ""), int(t.get("pending", False)), json.dumps(t.get("raw")),
-                         t.get("category"), t["id"]),
+                        (t["date"], t["amount"], t.get("amount_base", t["amount"]), t.get("currency", "EUR"),
+                         t.get("description", ""), t.get("counterparty", ""), int(t.get("pending", False)),
+                         json.dumps(t.get("raw")), t.get("category"), t["id"]),
                     )
                 else:
                     new += 1
                     c.execute(
-                        """INSERT INTO transactions(id, account_id, date, amount, currency, description,
-                               counterparty, category, pending, raw) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                        (t["id"], t["account_id"], t["date"], t["amount"], t.get("currency", "EUR"),
+                        """INSERT INTO transactions(id, account_id, date, amount, amount_base, currency, description,
+                               counterparty, category, pending, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                        (t["id"], t["account_id"], t["date"], t["amount"], t.get("amount_base", t["amount"]),
+                         t.get("currency", "EUR"),
                          t.get("description", ""), t.get("counterparty", ""), t.get("category"),
                          int(t.get("pending", False)), json.dumps(t.get("raw"))),
                     )
@@ -202,9 +222,20 @@ class Database:
         if limit:
             sql += " LIMIT ?"; params.append(limit)
         rows = self.query(sql, params)
+        base = config.BASE_CURRENCY
         for r in rows:
             r.pop("raw", None)
+            # analysis always works in the base currency; the original stays available for display
+            r["original_amount"], r["original_currency"] = r["amount"], r["currency"]
+            r["amount"] = r["amount_base"] if r["amount_base"] is not None else r["amount"]
+            r["currency"] = base
         return rows
+
+    def recompute_base(self, fx) -> None:
+        with self.tx() as c:
+            for cur in [r[0] for r in c.execute("SELECT DISTINCT currency FROM transactions")]:
+                c.execute("UPDATE transactions SET amount_base = ROUND(amount * ?, 2) WHERE currency=?",
+                          (fx.rate(cur), cur))
 
     def set_category(self, tx_id: str, category: str) -> bool:
         with self.tx() as c:

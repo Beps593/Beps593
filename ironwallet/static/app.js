@@ -3,9 +3,21 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const fmt = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" });
-const fmt0 = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
-const eur = (v, cur = "EUR") => cur === "EUR" ? fmt.format(v) : new Intl.NumberFormat("it-IT", { style: "currency", currency: cur }).format(v);
+/* money: everything is shown in the base currency (CHF → Swiss format, EUR → Italian format) */
+const fmtCache = {};
+function moneyFmt(cur, digits) {
+  const key = `${cur}|${digits}`;
+  const f = fmtCache[key] ||= new Intl.NumberFormat(cur === "EUR" ? "it-IT" : "it-CH",
+    { style: "currency", currency: cur, minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return { format: (v) => (v < 0 && Math.abs(v) >= 0.5 * 10 ** -digits ? "−" : "") + f.format(Math.abs(v)) };  // "−CHF 86.40", not "CHF-86.40"
+}
+const BASE = () => state.base || "CHF";
+const fmt = { format: (v) => moneyFmt(BASE(), 2).format(v) };
+const fmt0 = { format: (v) => moneyFmt(BASE(), 0).format(v) };
+const eur = (v, cur) => moneyFmt(cur || BASE(), 2).format(v);
+/* base amount, plus the original one when the transaction was in another currency */
+const dual = (x) => x.original_currency && x.original_currency !== (x.currency || BASE())
+  ? `${eur(x.original_amount, x.original_currency)}<small class="conv"> ≈ ${eur(x.amount)}</small>` : eur(x.amount);
 const MONTHS = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"];
 const monthLabel = (m) => `${MONTHS[+m.slice(5, 7) - 1]} ${m.slice(2, 4)}`;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -161,7 +173,7 @@ function threatItem(f, big = false) {
   li.innerHTML = `
     <span class="sev">${SEV_ICON[f.severity]} ${esc(f.severity_label)}</span>
     <span class="t-title">${esc(f.title)}</span>
-    <span class="t-amount">${eur(f.amount, f.currency)}</span>
+    <span class="t-amount">${dual(f)}</span>
     <span class="t-meta">${esc(f.date)} · ${esc(f.counterparty)} · ${esc(f.category || "")}</span>
     <span class="t-detail">${esc(f.detail)}</span>
     <span class="t-actions">${f.review ? `<span class="tag ${f.review}">${f.review === "ok" ? "✓ legittima" : "✕ non riconosciuta"}</span>
@@ -170,7 +182,7 @@ function threatItem(f, big = false) {
   if (big) li.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", async () => {
     await api(`/api/anomalies/${encodeURIComponent(f.tx_id)}/${f.kinds[0]}`, { method: "POST", body: { status: b.dataset.act } });
     if (b.dataset.act === "fraud") {
-      jarvisSay(`Segnalazione registrata, ${state.title}. Le consiglio di bloccare subito la carta dall'app della banca e di aprire una contestazione per ${eur(-f.amount, f.currency)} verso ${f.counterparty}.`);
+      jarvisSay(`Segnalazione registrata, ${state.title}. Le consiglio di bloccare subito la carta dall'app della banca e di aprire una contestazione per ${eur(-f.original_amount, f.original_currency)} verso ${f.counterparty}.`);
     }
     loadThreats(); loadOverview();
   }));
@@ -181,6 +193,10 @@ function threatItem(f, big = false) {
 function renderOverview(o) {
   state.overview = o;
   state.title = o.user_title || state.title;
+  if (o.base_currency && o.base_currency !== state.base) {
+    state.base = o.base_currency;
+    $$(".cur").forEach((n) => (n.textContent = state.base));
+  }
   $("#version").textContent = `v${o.version}`;
   const empty = o.transaction_count === 0;
   $("#empty-state").hidden = !empty; $("#dash").hidden = empty;
@@ -263,7 +279,7 @@ async function loadTransactions() {
     tr.innerHTML = `<td class="num">${esc(t.date)}</td>
       <td><div class="tx-desc"><span>${esc(t.counterparty || t.description)}</span><small>${esc(t.counterparty ? t.description : "")}${t.pending ? " · in attesa" : ""}</small></div></td>
       <td><select aria-label="Categoria">${state.categories.map((c) => `<option${c === t.category ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></td>
-      <td class="num ${t.amount > 0 ? "pos" : ""}">${eur(t.amount, t.currency)}</td>`;
+      <td class="num ${t.amount > 0 ? "pos" : ""}">${dual(t)}</td>`;
     tr.querySelector("select").addEventListener("change", async (e) => {
       await api(`/api/transactions/${encodeURIComponent(t.id)}`, { method: "PATCH", body: { category: e.target.value } });
       toast("Categoria aggiornata e bloccata per le prossime sincronizzazioni");
@@ -333,7 +349,7 @@ async function loadGoals() {
       <div class="goal-meta"><span>Assegnati: <b>${fmt0.format(g.allocated_monthly)}/mese</b></span>
       ${g.required_monthly != null ? `<span>Necessari: ${fmt0.format(g.required_monthly)}/mese</span>` : ""}
       ${g.deadline ? `<span>Scadenza: ${esc(g.deadline)}</span>` : ""}${g.eta ? `<span>Stima: ${esc(g.eta.slice(0, 7))}</span>` : ""}</div>
-      <div class="row-gap" style="margin-top:8px"><label style="flex-direction:row;align-items:center">Aggiorna accantonato € <input type="number" min="0" step="1" value="${g.saved}" style="width:110px"></label>
+      <div class="row-gap" style="margin-top:8px"><label style="flex-direction:row;align-items:center">Aggiorna accantonato (${BASE()}) <input type="number" min="0" step="1" value="${g.saved}" style="width:110px"></label>
       <button class="btn small" data-act="save">Salva</button><button class="btn small danger" data-act="del">Elimina</button></div>`;
     d.querySelector("[data-act=save]").addEventListener("click", async () => {
       await api(`/api/goals/${g.id}`, { method: "PATCH", body: { saved: +d.querySelector("input").value } }); loadGoals();
@@ -365,7 +381,7 @@ function renderConnections(o) {
     const accs = o.accounts.filter((a) => a.connection_id === c.id);
     const li = document.createElement("li");
     const st = c.last_error ? `<span class="status crit">✕ errore</span>` : c.status === "pending" ? `<span class="status warn">⚠ consenso in attesa</span>` : `<span class="status ok">✓ ${c.status === "manual" ? "import manuale" : "attiva"}</span>`;
-    li.innerHTML = `<span class="l-main"><span>${esc(c.label)}</span><span class="l-sub">${accs.map((a) => `${esc(a.name)}: ${a.balance != null ? eur(a.balance) : "saldo n/d"}`).join(" · ") || "nessun conto"}
+    li.innerHTML = `<span class="l-main"><span>${esc(c.label)}</span><span class="l-sub">${accs.map((a) => `${esc(a.name)}: ${a.balance != null ? eur(a.balance, a.currency) : "saldo n/d"}`).join(" · ") || "nessun conto"}
       ${c.last_sync ? ` · sync ${esc(c.last_sync.replace("T", " ").slice(0, 16))}` : ""}${c.last_error ? `<br>${esc(c.last_error)}` : ""}</span></span>
       <span class="row-gap">${st}<button class="btn small danger">Rimuovi</button></span>`;
     li.querySelector("button").addEventListener("click", async () => {
@@ -374,10 +390,21 @@ function renderConnections(o) {
     });
     ul.appendChild(li);
   });
+  if (o.fx) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="l-main"><span>Tassi di cambio → ${esc(o.fx.base)}</span><span class="l-sub">${o.fx.source === "BCE"
+      ? `BCE, aggiornati ${esc((o.fx.updated_at || "").replace("T", " ").slice(0, 16))}` : "valori approssimativi: premi Aggiorna (serve internet)"}</span></span>
+      <button class="btn small">Aggiorna</button>`;
+    li.querySelector("button").addEventListener("click", async () => {
+      const r = await api("/api/fx/refresh", { method: "POST" });
+      toast(r.ok ? "Tassi aggiornati dalla BCE" : `Aggiornamento non riuscito: ${r.error}`); refreshAll();
+    });
+    ul.appendChild(li);
+  }
   if (!o.gocardless_configured) {
     $("#gc-hint").innerHTML = `Per collegare le banche in automatico crea un account gratuito su <b>GoCardless Bank Account Data</b>,
       genera le chiavi in <i>User secrets</i> e inseriscile nel file <code>.env</code> (GOCARDLESS_SECRET_ID / GOCARDLESS_SECRET_KEY), poi riavvia IronWallet.
-      Nel frattempo puoi usare l'import CSV.`;
+      Copre solo banche UE/UK (non PostFinance). Nel frattempo puoi usare l'import di CSV e camt.053.`;
     $("#gc-box").hidden = true;
   }
 }
@@ -416,7 +443,8 @@ function addMsg(text, who) {
 function speak(text) {
   if (!state.voice || !("speechSynthesis" in window)) return;
   speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text.replace(/[•✓⚠✕▲◆●→]/g, "").replace(/€/g, " euro"));
+  const u = new SpeechSynthesisUtterance(text.replace(/[•✓⚠✕▲◆●→]/g, "").replace(/€/g, " euro")
+    .replace(/(\d)'(\d)/g, "$1$2").replace(/\bCHF\b/g, "franchi"));
   u.lang = "it-IT"; u.rate = 1.04; u.pitch = 0.9;
   const v = speechSynthesis.getVoices().find((x) => x.lang.startsWith("it") && /male|diego|luca|cosimo/i.test(x.name)) || speechSynthesis.getVoices().find((x) => x.lang.startsWith("it"));
   if (v) u.voice = v;
@@ -534,8 +562,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!fd.get("institution")) fd.set("institution", "Import CSV");
     if (fd.get("balance") === "") fd.delete("balance");
     try {
-      const r = await api("/api/import/csv", { method: "POST", body: fd });
-      jarvisSay(`Import completato: ${r.imported} movimenti letti, ${r.new} nuovi.`); e.target.reset(); refreshAll();
+      const r = await api("/api/import", { method: "POST", body: fd });
+      jarvisSay(`Import completato: ${r.imported} movimenti letti, ${r.new} nuovi` +
+        (r.currencies.length > 1 ? `, suddivisi in ${r.currencies.length} conti (${r.currencies.join(", ")}).` : "."));
+      e.target.reset(); refreshAll();
     } catch (err) { toast(err.message, 6000); }
   });
   let bankDeb; $("#gc-search").addEventListener("input", () => { clearTimeout(bankDeb); bankDeb = setTimeout(loadBanks, 200); });

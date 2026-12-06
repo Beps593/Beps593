@@ -9,6 +9,7 @@ import statistics
 from collections import defaultdict
 from datetime import date
 
+from .. import config
 from ..categorizer import merchant_key
 from .recurring import PERIODS, detect_recurring
 
@@ -18,13 +19,16 @@ SEVERITY_LABEL = {1: "informativa", 2: "da verificare", 3: "sospetta"}
 
 
 def _eur(v: float) -> str:
-    return f"{v:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
+    return config.fmt_money(v)
 
 
 def _finding(t: dict, kind: str, severity: int, title: str, detail: str, related: list[str] | None = None) -> dict:
     return {
         "tx_id": t["id"], "kind": kind, "severity": severity, "severity_label": SEVERITY_LABEL[severity],
-        "title": title, "detail": detail, "date": t["date"], "amount": t["amount"], "currency": t.get("currency", "EUR"),
+        "title": title, "detail": detail, "date": t["date"], "amount": t["amount"],
+        "currency": t.get("currency") or config.BASE_CURRENCY,
+        "original_amount": t.get("original_amount", t["amount"]),
+        "original_currency": t.get("original_currency") or t.get("currency") or config.BASE_CURRENCY,
         "counterparty": t.get("counterparty") or t.get("description"), "category": t.get("category"),
         "related": related or [],
     }
@@ -51,11 +55,22 @@ def detect_duplicates(txs: list[dict], window_days: int = 2) -> list[dict]:
     return out
 
 
-def detect_outliers(txs: list[dict], min_amount: float = 40.0, threshold: float = 3.5) -> list[dict]:
-    """Robust z-score (median/MAD) per category: flags amounts far outside your habits."""
+def _recurring_ids(txs: list[dict], today: date | None = None) -> set[str]:
+    return {i for r in detect_recurring(txs, today) for i in r["tx_ids"]}
+
+
+def detect_outliers(txs: list[dict], min_amount: float = 40.0, threshold: float = 3.5,
+                    skip_ids: set[str] | None = None) -> list[dict]:
+    """Robust z-score (median/MAD) per category: flags amounts far outside your habits.
+
+    Known recurring payments (rent, insurance, subscriptions) are excluded: they are expected, and
+    their price changes are handled by detect_price_increases.
+    """
+    skip_ids = skip_ids if skip_ids is not None else _recurring_ids(txs)
     out, by_cat = [], defaultdict(list)
     for t in _expenses(txs):
-        by_cat[t.get("category") or "Altro"].append(t)
+        if t["id"] not in skip_ids:
+            by_cat[t.get("category") or "Altro"].append(t)
     for cat, items in by_cat.items():
         if len(items) < 5:
             continue
@@ -103,10 +118,21 @@ def detect_new_merchants(txs: list[dict], min_amount: float = 150.0) -> list[dic
     return out
 
 
-def detect_foreign(txs: list[dict], base_currency: str = "EUR") -> list[dict]:
-    return [_finding(t, "foreign", 1, "Addebito in valuta estera",
-                     f"Movimento in {t.get('currency')}: controlla commissioni di cambio e che sia tuo.")
-            for t in _expenses(txs) if (t.get("currency") or base_currency) != base_currency]
+def detect_foreign(txs: list[dict], base_currency: str | None = None, usual_after: int = 2) -> list[dict]:
+    """Charges in a currency you rarely use. Once a currency is habitual (e.g. EUR for someone living
+    near the border) it stops being flagged."""
+    base = base_currency or config.BASE_CURRENCY
+    out, seen = [], defaultdict(int)
+    for t in _expenses(txs):
+        cur = t.get("original_currency") or t.get("currency") or base
+        if cur == base:
+            continue
+        if seen[cur] < usual_after:
+            out.append(_finding(t, "foreign", 1, "Addebito in valuta estera",
+                                f"Movimento di {config.fmt_money(-t.get('original_amount', t['amount']), cur)} "
+                                f"(≈ {_eur(-t['amount'])}): controlla commissioni di cambio e che sia tuo."))
+        seen[cur] += 1
+    return out
 
 
 def detect_price_increases(txs: list[dict], today: date | None = None, min_pct: float = 5.0) -> list[dict]:
@@ -125,12 +151,24 @@ def detect_price_increases(txs: list[dict], today: date | None = None, min_pct: 
 
 
 def detect_fees(txs: list[dict]) -> list[dict]:
-    return [_finding(t, "fee", 1, "Commissione o costo bancario",
-                     "Valuta se puoi eliminarla (conto a canone zero, prelievi gratuiti, ecc.).")
-            for t in _expenses(txs) if t.get("category") == "Tasse & Commissioni"
-            and any(k in f"{t.get('description', '')} {t.get('counterparty', '')}".lower()
-                    for k in ("commission", "canone", "spese", "bollo"))
-            and -t["amount"] > 2.0]
+    """Bank fees: one finding per payee (the latest charge), with the yearly cost."""
+    by_key: dict[str, list[dict]] = defaultdict(list)
+    for t in _expenses(txs):
+        text = f"{t.get('description', '')} {t.get('counterparty', '')}".lower()
+        if t.get("category") == "Tasse & Commissioni" and any(
+                k in text for k in ("commission", "canone", "spese", "bollo", "tenuta", "prezzo per", "gebühr", "fee")):
+            by_key[merchant_key(t.get("counterparty", ""), t.get("description", ""))].append(t)
+    out = []
+    for items in by_key.values():
+        last = items[-1]
+        first = date.fromisoformat(items[0]["date"])
+        days = max(30, (date.fromisoformat(last["date"]) - first).days + 30)
+        yearly = -sum(t["amount"] for t in items) * 365 / days
+        if yearly >= 10:
+            out.append(_finding(last, "fee", 1, "Commissione o costo bancario",
+                                f"Circa {_eur(yearly)} l'anno ({len(items)} addebiti). Valuta se puoi eliminarla "
+                                "(conto o pacchetto senza canone, prelievi gratuiti, ecc.)."))
+    return out
 
 
 def find_anomalies(txs: list[dict], reviews: dict[tuple[str, str], str] | None = None,
@@ -138,7 +176,8 @@ def find_anomalies(txs: list[dict], reviews: dict[tuple[str, str], str] | None =
     """Run every detector and merge signals per transaction (the strongest one leads)."""
     reviews = reviews or {}
     review_by_tx = {tx: status for (tx, _kind), status in reviews.items()}
-    findings = (detect_duplicates(txs) + detect_outliers(txs) + detect_new_merchants(txs) +
+    recurring = _recurring_ids(txs, today)
+    findings = (detect_duplicates(txs) + detect_outliers(txs, skip_ids=recurring) + detect_new_merchants(txs) +
                 detect_price_increases(txs, today) + detect_foreign(txs) + detect_fees(txs))
     merged: dict[str, dict] = {}
     for f in sorted(findings, key=lambda f: -f["severity"]):   # stable: detector order breaks ties

@@ -1,7 +1,9 @@
 """Application service: glues storage, connectors and analysis together."""
 from __future__ import annotations
 
+import io
 import uuid
+import zipfile
 from datetime import date
 
 from .analysis import anomalies as anomaly_mod
@@ -10,9 +12,15 @@ from .analysis import stats
 from .categorizer import categorize
 from .connectors import REGISTRY
 from .connectors.base import SyncResult
+from .connectors.camt_import import parse_camt
 from .connectors.csv_import import parse_csv
 from .db import Database
-from . import planner
+from .fx import FX
+from . import config, planner
+
+
+class ImportError_(ValueError):
+    pass
 
 
 class IronWallet:
@@ -20,6 +28,8 @@ class IronWallet:
         self.db = db
         self._today = today
         self.registry = registry if registry is not None else REGISTRY
+        self.fx = FX(db)
+        self.db.recompute_base(self.fx)   # also fills amounts of databases created before multi-currency
 
     @property
     def today(self) -> date:
@@ -32,10 +42,14 @@ class IronWallet:
                 acc["institution"] = institution
             self.db.upsert_account(acc, connection_id)
         for t in result.transactions:
-            t["category"] = categorize(t.get("description", ""), t.get("counterparty", ""), t["amount"])
+            t["amount_base"] = self.fx.convert(t["amount"], t.get("currency"))
+            t["category"] = t.pop("category_hint", None) or categorize(
+                t.get("description", ""), t.get("counterparty", ""), t["amount"])
         return self.db.upsert_transactions(result.transactions)
 
     def sync(self, connection_id: str | None = None) -> list[dict]:
+        if connection_id is None:
+            self.fx.refresh()    # best effort: keeps cached/approximate rates when offline
         report = []
         for conn in self.db.connections():
             if connection_id and conn["id"] != connection_id:
@@ -60,18 +74,56 @@ class IronWallet:
         self.db.upsert_connection("demo", "demo", "Banca Demo (dati dimostrativi)", {})
         return self.sync("demo")
 
-    def import_csv(self, content: bytes, account_name: str, institution: str = "Import CSV",
-                   balance: float | None = None) -> dict:
+    def import_file(self, content: bytes, filename: str, account_name: str, institution: str = "Import",
+                    balance: float | None = None) -> dict:
+        """Import a bank/app export: CSV, camt.053 XML, or a ZIP containing them.
+
+        Each currency gets its own account (Revolut exports mix CHF/EUR/... pockets).
+        """
         slug = "".join(ch if ch.isalnum() else "-" for ch in account_name.lower()).strip("-") or "conto"
         cid = f"csv-{slug}"
-        account_id = f"csv-{slug}"
-        result = parse_csv(content, account_id)
-        result.accounts = [{"id": account_id, "name": account_name, "institution": institution,
-                            "currency": "EUR", "balance": balance}]
+        base_id = f"csv-{slug}"
+        files: list[tuple[str, bytes]] = []
+        if content[:2] == b"PK":
+            with zipfile.ZipFile(io.BytesIO(content)) as z:
+                files = [(n, z.read(n)) for n in z.namelist()
+                         if n.lower().endswith((".xml", ".csv", ".txt")) and not n.startswith("__MACOSX")]
+            if not files:
+                raise ImportError_("Lo ZIP non contiene file CSV o XML.")
+        else:
+            files = [(filename, content)]
+
+        merged = SyncResult()
+        for name, data in files:
+            head = data[:400].lstrip()
+            r = parse_camt(data, base_id) if head.startswith(b"<") or name.lower().endswith(".xml") \
+                else parse_csv(data, base_id, default_currency=config.BASE_CURRENCY)
+            merged.transactions += r.transactions
+            merged.balances.update(r.balances)
+            merged.iban = merged.iban or r.iban
+
+        currencies = sorted({t.get("currency") or config.BASE_CURRENCY for t in merged.transactions})
+        multi = len(currencies) > 1
+        for cur in currencies:
+            acc_id = f"{base_id}-{cur.lower()}" if multi else base_id
+            bal = merged.balances.get(cur)
+            if balance is not None and not multi:
+                bal = balance
+            merged.accounts.append({"id": acc_id, "name": f"{account_name} ({cur})" if multi else account_name,
+                                    "institution": institution, "iban": merged.iban, "currency": cur, "balance": bal})
+            for t in merged.transactions:
+                if (t.get("currency") or config.BASE_CURRENCY) == cur:
+                    t["account_id"] = acc_id
         self.db.upsert_connection(cid, "csv", f"{institution} – {account_name}", {}, status="manual")
-        new = self._store(cid, result)
+        new = self._store(cid, merged)
         self.db.mark_sync(cid)
-        return {"account_id": account_id, "imported": len(result.transactions), "new": new}
+        return {"accounts": [a["id"] for a in merged.accounts], "imported": len(merged.transactions), "new": new,
+                "currencies": currencies}
+
+    # kept for backwards compatibility
+    def import_csv(self, content: bytes, account_name: str, institution: str = "Import CSV",
+                   balance: float | None = None) -> dict:
+        return self.import_file(content, "import.csv", account_name, institution, balance)
 
     def start_bank_link(self, institution_id: str, institution_name: str, redirect_base: str) -> dict:
         gc = self.registry["gocardless"]
@@ -97,8 +149,14 @@ class IronWallet:
     def all_transactions(self) -> list[dict]:
         return self.db.transactions()
 
+    def accounts(self) -> list[dict]:
+        accs = self.db.accounts()
+        for a in accs:
+            a["balance_base"] = self.fx.convert(a["balance"] or 0, a["currency"])
+        return accs
+
     def total_balance(self) -> float:
-        return round(sum(a["balance"] or 0 for a in self.db.accounts()), 2)
+        return round(sum(a["balance_base"] for a in self.accounts()), 2)
 
     def anomalies(self, days: int | None = 120, include_reviewed: bool = False) -> list[dict]:
         since = None
@@ -120,7 +178,9 @@ class IronWallet:
         return {
             "today": self.today.isoformat(),
             "balance": self.total_balance(),
-            "accounts": self.db.accounts(),
+            "accounts": self.accounts(),
+            "base_currency": config.BASE_CURRENCY,
+            "fx": self.fx.status(),
             "connections": [{k: v for k, v in c.items() if k != "config"} for c in self.db.connections()],
             "month": current,
             "averages": {k: v for k, v in stats.monthly_averages(txs, self.today).items() if k != "by_category"},

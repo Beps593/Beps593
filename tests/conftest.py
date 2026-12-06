@@ -1,3 +1,11 @@
+import os
+
+# deterministic settings, whatever the local .env says (env vars win over .env)
+os.environ["IRONWALLET_BASE_CURRENCY"] = "CHF"
+os.environ["IRONWALLET_DB"] = ":memory:"
+for k in [k for k in os.environ if k.startswith("IRONWALLET_FX_")]:
+    del os.environ[k]
+
 from datetime import date
 
 import pytest

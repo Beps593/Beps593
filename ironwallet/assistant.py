@@ -28,7 +28,11 @@ CATEGORY_ALIASES = {
 
 
 def eur(v: float) -> str:
-    return f"{v:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
+    """Amount in the base currency (name kept short: used everywhere below)."""
+    return config.fmt_money(v)
+
+
+CURRENCY_WORD = {"CHF": "franchi", "EUR": "euro"}.get(config.BASE_CURRENCY, config.BASE_CURRENCY)
 
 
 def _norm(text: str) -> str:
@@ -37,6 +41,7 @@ def _norm(text: str) -> str:
 
 
 def _number(text: str) -> float | None:
+    text = re.sub(r"(?<=\d)['’](?=\d{3})", "", text)          # Swiss thousands: 1'500
     m = re.search(r"(\d+(?:[.,]\d{3})*(?:[.,]\d{1,2})?)\s*(k|mila)?", text)
     if not m:
         return None
@@ -122,7 +127,7 @@ class Assistant:
             "• \"abbonamenti\": i pagamenti ricorrenti e il loro costo annuo\n"
             "• \"budget\": come stai rispetto ai limiti\n"
             "• \"obiettivi\": il piano di risparmio\n"
-            "• \"posso permettermi 800 euro?\"\n"
+            f"• \"posso permettermi 800 {CURRENCY_WORD}?\"\n"
             "• \"investi 200 al mese per 15 anni\": simulazione PAC\n"
             "• \"sincronizza\": scarica i nuovi movimenti", action="help")
 
@@ -253,7 +258,7 @@ class Assistant:
     def afford(self, text: str) -> dict:
         amount = _number(text)
         if not amount:
-            return self._say("Mi indichi l'importo, per esempio \"posso permettermi 500 euro?\"")
+            return self._say(f"Mi indichi l'importo, per esempio \"posso permettermi 500 {CURRENCY_WORD}?\"")
         a = planner.affordability(amount, self.app.all_transactions(), self.app.db.goals(),
                                   self.app.total_balance(), self.app.today)
         if a["verdict"] == "sì":

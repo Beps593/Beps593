@@ -10,6 +10,8 @@ class SyncResult:
     accounts: list[dict] = field(default_factory=list)       # {id, name, institution, iban, currency, balance}
     transactions: list[dict] = field(default_factory=list)   # {id, account_id, date, amount, currency, description, counterparty, pending, raw}
     config_update: dict | None = None                        # persisted back into the connection config
+    balances: dict[str, float] = field(default_factory=dict)  # currency -> latest balance found in a file
+    iban: str | None = None                                   # account IBAN found in a file
 
 
 class Connector:
