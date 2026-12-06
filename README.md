@@ -16,7 +16,7 @@ uvicorn ironwallet.api:app --host 127.0.0.1 --port 8000
 
 Apri <http://127.0.0.1:8000> e premi **Avvia simulazione**, oppure scrivi "carica demo" a J.A.R.V.I.S.: sei mesi di movimenti realistici, con alcune anomalie inserite apposta, per provare tutto senza collegare una banca.
 
-Test: `python3 -m pytest`
+Test: `pip install -r requirements-dev.txt && python3 -m pytest`
 
 ## Funzionalità
 
@@ -34,8 +34,9 @@ Test: `python3 -m pytest`
 
 ## PostFinance e Revolut
 
-**PostFinance** è una banca svizzera, quindi fuori dalla PSD2 europea: non è collegabile tramite aggregatori come GoCardless. Le sue API di open banking (bLink) sono riservate ad aziende con contratto. La strada pratica è esportare da e-finance e importare in **Connessioni → Importa estratto conto**:
-- **camt.053** (XML, consigliato): formato standard e strutturato, con importi, segno, controparte e saldo finale;
+**PostFinance** è una banca svizzera, quindi fuori dalla PSD2 europea: non è collegabile tramite aggregatori come GoCardless. Le sue API di open banking (bLink) sono riservate ad aziende con contratto. La strada pratica è importare i documenti in **Connessioni → Importa estratto conto**:
+- **estratto conto mensile in PDF**: viene letto colonna per colonna, compresi i movimenti senza data (stesso giorno del precedente), le descrizioni su più righe che continuano alla pagina successiva, gli importi originali in valuta estera e la tassa di elaborazione dell'1,5%. Il risultato viene **verificato con i totali e i saldi stampati sull'estratto**: se qualcosa non torna, l'import lo segnala. Controparte individuata per pagamenti con carta, TWINT, PF Pay, addebiti diretti, bonifici SEPA e accrediti;
+- **camt.053** (XML): formato standard e strutturato, con importi, segno, controparte e saldo finale;
 - **CSV** dei movimenti: riconosco le colonne "Accredito/Addebito in CHF", il "Testo d'avviso", l'IBAN nell'intestazione e i formati `6'200.00` e `="..."`.
 
 **Revolut**: dall'app, *Estratto conto → Excel/CSV*. La colonna Fee viene sottratta, le transazioni rifiutate o stornate vengono scartate, quelle in attesa sono marcate come tali, e ogni valuta diventa un conto separato con il proprio saldo. I cambi tra le tue tasche e le ricariche contano come trasferimenti, non come spese.
@@ -79,6 +80,7 @@ ironwallet/
     gocardless.py     open banking PSD2
     csv_import.py     estratti conto CSV (PostFinance, Revolut, generico)
     camt_import.py    estratti conto ISO 20022 camt.053/052/054
+    postfinance_pdf.py  estratti conto PDF PostFinance (con verifica dei saldi)
     demo.py           dati simulati
   static/             HUD (HTML/CSS/JS vanilla, nessuna build)
 tests/                pytest

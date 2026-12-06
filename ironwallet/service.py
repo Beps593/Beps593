@@ -14,6 +14,7 @@ from .connectors import REGISTRY
 from .connectors.base import SyncResult
 from .connectors.camt_import import parse_camt
 from .connectors.csv_import import parse_csv
+from .connectors.postfinance_pdf import PostFinancePDFError, parse_postfinance_pdf
 from .db import Database
 from .fx import FX
 from . import config, planner
@@ -76,7 +77,7 @@ class IronWallet:
 
     def import_file(self, content: bytes, filename: str, account_name: str, institution: str = "Import",
                     balance: float | None = None) -> dict:
-        """Import a bank/app export: CSV, camt.053 XML, or a ZIP containing them.
+        """Import a bank/app export: PostFinance PDF statement, CSV, camt.053 XML, or a ZIP of them.
 
         Each currency gets its own account (Revolut exports mix CHF/EUR/... pockets).
         """
@@ -87,17 +88,26 @@ class IronWallet:
         if content[:2] == b"PK":
             with zipfile.ZipFile(io.BytesIO(content)) as z:
                 files = [(n, z.read(n)) for n in z.namelist()
-                         if n.lower().endswith((".xml", ".csv", ".txt")) and not n.startswith("__MACOSX")]
+                         if n.lower().endswith((".xml", ".csv", ".txt", ".pdf")) and not n.startswith("__MACOSX")]
             if not files:
                 raise ImportError_("Lo ZIP non contiene file CSV o XML.")
         else:
             files = [(filename, content)]
 
         merged = SyncResult()
+        warnings: list[str] = []
         for name, data in files:
             head = data[:400].lstrip()
-            r = parse_camt(data, base_id) if head.startswith(b"<") or name.lower().endswith(".xml") \
-                else parse_csv(data, base_id, default_currency=config.BASE_CURRENCY)
+            if data[:5] == b"%PDF-":
+                try:
+                    r, w = parse_postfinance_pdf(data, base_id)
+                except PostFinancePDFError as e:
+                    raise ImportError_(f"{name}: {e} (per ora i PDF supportati sono gli estratti conto PostFinance)")
+                warnings += [f"{name}: {x}" for x in w]
+            elif head.startswith(b"<") or name.lower().endswith(".xml"):
+                r = parse_camt(data, base_id)
+            else:
+                r = parse_csv(data, base_id, default_currency=config.BASE_CURRENCY)
             merged.transactions += r.transactions
             merged.balances.update(r.balances)
             merged.iban = merged.iban or r.iban
@@ -118,7 +128,7 @@ class IronWallet:
         new = self._store(cid, merged)
         self.db.mark_sync(cid)
         return {"accounts": [a["id"] for a in merged.accounts], "imported": len(merged.transactions), "new": new,
-                "currencies": currencies}
+                "currencies": currencies, "warnings": warnings}
 
     # kept for backwards compatibility
     def import_csv(self, content: bytes, account_name: str, institution: str = "Import CSV",
@@ -175,6 +185,10 @@ class IronWallet:
         current = flow[-1]
         found = self.anomalies()
         rec = [r for r in self.recurring() if r["active"]]
+        # statements arrive after the month ends: if the current month is still empty, show the last one
+        cat_month = current["month"]
+        if not stats.by_category(txs, cat_month):
+            cat_month = next((f["month"] for f in reversed(flow) if f["expenses"]), cat_month)
         return {
             "today": self.today.isoformat(),
             "balance": self.total_balance(),
@@ -185,7 +199,8 @@ class IronWallet:
             "month": current,
             "averages": {k: v for k, v in stats.monthly_averages(txs, self.today).items() if k != "by_category"},
             "cashflow": flow,
-            "categories": stats.by_category(txs, current["month"]),
+            "categories": stats.by_category(txs, cat_month),
+            "categories_month": cat_month,
             "alerts": {"total": len(found), "high": sum(1 for f in found if f["severity"] == 3)},
             "recurring": {"count": len(rec), "monthly_cost": round(sum(r["annual_cost"] for r in rec) / 12, 2)},
             "budgets": planner.budget_status(txs, self.db.budgets(), self.today),

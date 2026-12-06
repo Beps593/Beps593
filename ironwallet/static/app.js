@@ -225,6 +225,7 @@ function renderOverview(o) {
 
   chartCashflow($("#chart-cashflow"), o.cashflow);
   chartCategories($("#chart-categories"), o.categories);
+  $("#cat-title").textContent = `Uscite per categoria · ${o.categories_month === o.month.month ? "mese corrente" : monthLabel(o.categories_month)}`;
 
   $("#recurring-total").textContent = `${o.recurring.count} attivi · ${fmt0.format(o.recurring.monthly_cost)}/mese`;
   const b = $("#dash-budgets");
@@ -564,7 +565,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       const r = await api("/api/import", { method: "POST", body: fd });
       jarvisSay(`Import completato: ${r.imported} movimenti letti, ${r.new} nuovi` +
-        (r.currencies.length > 1 ? `, suddivisi in ${r.currencies.length} conti (${r.currencies.join(", ")}).` : "."));
+        (r.currencies.length > 1 ? `, suddivisi in ${r.currencies.length} conti (${r.currencies.join(", ")}).` : ".") +
+        (r.warnings?.length ? `\nAttenzione, alcuni controlli di coerenza non tornano:\n• ${r.warnings.join("\n• ")}` : ""));
       e.target.reset(); refreshAll();
     } catch (err) { toast(err.message, 6000); }
   });
