@@ -52,6 +52,8 @@ class FX:
 
     def refresh(self, client: httpx.Client | None = None) -> dict:
         """Download latest ECB rates. Never raises: returns a status dict."""
+        if client is None and os.environ.get("IRONWALLET_OFFLINE") == "1":
+            return {"ok": False, "error": "modalità offline (IRONWALLET_OFFLINE=1)"}
         try:
             c = client or httpx.Client(timeout=10)
             r = c.get(API, params={"from": self.base})
