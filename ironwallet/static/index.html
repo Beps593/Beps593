@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IronWallet</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="boot" aria-hidden="true">
+  <div class="boot-core"><div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div></div>
+  <pre id="boot-log"></pre>
+</div>
+
+<header class="hud-top">
+  <div class="brand">
+    <svg viewBox="0 0 40 40" class="brand-icon" aria-hidden="true">
+      <circle cx="20" cy="20" r="17" class="b-ring"/><circle cx="20" cy="20" r="10" class="b-ring2"/><circle cx="20" cy="20" r="4" class="b-core"/>
+    </svg>
+    <div><div class="brand-name">IRONWALLET</div><div class="brand-sub">Financial Defense System · <span id="version"></span></div></div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-view="dashboard">Plancia</button>
+    <button class="tab" data-view="transactions">Movimenti</button>
+    <button class="tab" data-view="threats">Minacce <span class="badge" id="threat-badge" hidden></span></button>
+    <button class="tab" data-view="budget">Budget</button>
+    <button class="tab" data-view="goals">Obiettivi &amp; Investimenti</button>
+    <button class="tab" data-view="connections">Connessioni</button>
+  </nav>
+  <div class="top-right">
+    <div class="clock"><span id="clock-time">--:--</span><span id="clock-date"></span></div>
+    <button class="btn" id="btn-sync" title="Scansiona tutte le fonti">⟳ Scansiona</button>
+  </div>
+</header>
+
+<main>
+  <!-- ============ PLANCIA ============ -->
+  <section class="view active" id="view-dashboard">
+    <div class="empty-state" id="empty-state" hidden>
+      <h2>Nessuna fonte collegata</h2>
+      <p>Collega una banca, importa un estratto conto CSV oppure avvia la simulazione per esplorare IronWallet.</p>
+      <div class="row-gap">
+        <button class="btn primary" id="btn-demo">Avvia simulazione</button>
+        <button class="btn" data-goto="connections">Collega una fonte</button>
+      </div>
+    </div>
+    <div class="dash" id="dash">
+      <div class="panel reactor-panel">
+        <div class="reactor">
+          <svg viewBox="0 0 300 300" aria-hidden="true">
+            <circle cx="150" cy="150" r="140" class="rx-outer"/>
+            <circle cx="150" cy="150" r="124" class="rx-ticks"/>
+            <circle cx="150" cy="150" r="108" class="rx-track"/>
+            <circle cx="150" cy="150" r="108" class="rx-progress" id="rx-progress"/>
+            <circle cx="150" cy="150" r="92" class="rx-inner"/>
+          </svg>
+          <div class="reactor-text">
+            <div class="label">Saldo complessivo</div>
+            <div class="hero" id="kpi-balance">—</div>
+            <div class="sub" id="kpi-savings">—</div>
+          </div>
+        </div>
+        <div class="reactor-caption" id="reactor-caption"></div>
+      </div>
+
+      <div class="kpis">
+        <div class="panel kpi"><div class="label">Entrate del mese</div><div class="value" id="kpi-income">—</div><div class="sub" id="kpi-income-sub"></div></div>
+        <div class="panel kpi"><div class="label">Uscite del mese</div><div class="value" id="kpi-expenses">—</div><div class="sub" id="kpi-expenses-sub"></div></div>
+        <div class="panel kpi"><div class="label">Proiezione uscite fine mese</div><div class="value" id="kpi-forecast">—</div><div class="sub" id="kpi-forecast-sub"></div></div>
+        <div class="panel kpi"><div class="label">Investito questo mese</div><div class="value" id="kpi-invested">—</div><div class="sub" id="kpi-invested-sub"></div></div>
+      </div>
+
+      <div class="panel chart-panel span-2">
+        <div class="panel-head"><h3>Flusso di cassa · ultimi 6 mesi</h3>
+          <div class="legend"><span class="key k-income"></span>Entrate <span class="key k-expense"></span>Uscite</div></div>
+        <div class="chart" id="chart-cashflow"></div>
+      </div>
+
+      <div class="panel threats-panel">
+        <div class="panel-head"><h3>Rilevamento minacce</h3><button class="link" data-goto="threats">Tutte →</button></div>
+        <ul class="threat-list" id="dash-threats"></ul>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3 id="cat-title">Uscite per categoria · mese corrente</h3></div>
+        <div class="chart" id="chart-categories"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>Pagamenti ricorrenti</h3><span class="muted" id="recurring-total"></span></div>
+        <ul class="list" id="dash-recurring"></ul>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3>Budget del mese</h3><button class="link" data-goto="budget">Gestisci →</button></div>
+        <div id="dash-budgets"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MOVIMENTI ============ -->
+  <section class="view" id="view-transactions">
+    <div class="panel">
+      <div class="filters">
+        <label>Mese <input type="month" id="f-month"></label>
+        <label>Categoria <select id="f-category"><option value="">Tutte</option></select></label>
+        <label class="grow">Cerca <input type="search" id="f-search" placeholder="esercente, descrizione…"></label>
+        <span class="muted" id="tx-summary"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="table" id="tx-table">
+          <thead><tr><th>Data</th><th>Descrizione</th><th>Categoria</th><th class="num">Importo</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MINACCE ============ -->
+  <section class="view" id="view-threats">
+    <div class="panel">
+      <div class="panel-head"><h3>Uscite dubbie · ultimi 120 giorni</h3>
+        <label class="muted inline"><input type="checkbox" id="show-reviewed"> mostra anche quelle già verificate</label></div>
+      <p class="muted">Per ogni segnalazione conferma se il movimento è tuo (<b>È legittima</b>) oppure
+        segnalalo come non riconosciuto (<b>Non la riconosco</b>): in quel caso contatta subito la banca e blocca la carta.</p>
+      <ul class="threat-list big" id="threats-list"></ul>
+    </div>
+  </section>
+
+  <!-- ============ BUDGET ============ -->
+  <section class="view" id="view-budget">
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Budget mensili per categoria</h3>
+          <div class="row-gap"><button class="btn" id="btn-suggest">Proponi 50/30/20</button><button class="btn primary" id="btn-save-budgets">Salva</button></div></div>
+        <div class="table-wrap">
+          <table class="table" id="budget-table">
+            <thead><tr><th>Categoria</th><th class="num">Media 3 mesi</th><th class="num">Limite <span class="cur">CHF</span></th><th>Mese corrente</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel" id="rule-panel">
+        <div class="panel-head"><h3>Regola 50 / 30 / 20</h3></div>
+        <p class="muted">50% necessità, 30% desideri, almeno 20% risparmio e investimenti, calcolati sulle entrate medie degli ultimi 3 mesi.</p>
+        <div id="rule-bars"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ OBIETTIVI ============ -->
+  <section class="view" id="view-goals">
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Piano obiettivi</h3><span class="muted" id="goals-surplus"></span></div>
+        <div id="goals-list"></div>
+        <form class="form" id="goal-form">
+          <h4>Nuovo obiettivo</h4>
+          <div class="form-grid">
+            <label>Nome <input name="name" required maxlength="80" placeholder="Fondo emergenza, auto, casa…"></label>
+            <label>Tipo <select name="kind"><option value="goal">Risparmio</option><option value="investment">Investimento</option></select></label>
+            <label><span>Obiettivo (<span class="cur">CHF</span>)</span> <input name="target" type="number" min="1" step="1" required></label>
+            <label><span>Già accantonati (<span class="cur">CHF</span>)</span> <input name="saved" type="number" min="0" step="1" value="0"></label>
+            <label>Scadenza <input name="deadline" type="date"></label>
+            <label>Priorità <select name="priority"><option value="1">1 · massima</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5 · minima</option></select></label>
+            <label>Rendimento atteso %/anno <input name="expected_return" type="number" min="0" max="30" step="0.1" value="0"></label>
+          </div>
+          <button class="btn primary" type="submit">Aggiungi</button>
+        </form>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Simulatore PAC</h3></div>
+        <div class="form-grid compact">
+          <label><span>Versamento mensile (<span class="cur">CHF</span>)</span> <input type="number" id="pac-monthly" min="0" step="10" value="200"></label>
+          <label>Anni <input type="number" id="pac-years" min="1" max="60" value="15"></label>
+          <label><span>Capitale iniziale (<span class="cur">CHF</span>)</span> <input type="number" id="pac-initial" min="0" step="100" value="0"></label>
+        </div>
+        <div class="legend" id="pac-legend"></div>
+        <div class="chart" id="chart-pac"></div>
+        <div class="pac-cards" id="pac-cards"></div>
+        <p class="disclaimer">Simulazione a rendimento costante con capitalizzazione mensile; valore reale con inflazione al 2%.
+          Non costituisce consulenza finanziaria.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ CONNESSIONI ============ -->
+  <section class="view" id="view-connections">
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><h3>Fonti collegate</h3></div>
+        <ul class="list" id="connections-list"></ul>
+        <div class="row-gap"><button class="btn" id="btn-demo-2">Carica dati dimostrativi</button></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>Collega una banca (open banking PSD2)</h3></div>
+        <p class="muted" id="gc-hint">Accesso in sola lettura tramite GoCardless Bank Account Data: la banca ti chiede il consenso
+          direttamente sul suo sito, IronWallet non vede mai le tue credenziali. Copre banche dell'UE e del Regno Unito:
+          <b>PostFinance non è raggiungibile così</b> (la Svizzera è fuori dalla PSD2), per lei usa l'import qui sotto.</p>
+        <div id="gc-box">
+          <input type="search" id="gc-search" placeholder="Cerca la tua banca (Intesa, UniCredit, Fineco, Poste…)">
+          <ul class="list bank-list" id="gc-banks"></ul>
+        </div>
+      </div>
+      <div class="panel span-2">
+        <div class="panel-head"><h3>Importa estratto conto (PDF PostFinance, CSV, camt.053, ZIP)</h3></div>
+        <p class="muted"><b>PostFinance</b>: carica direttamente l'<b>estratto conto mensile in PDF</b> (lo verifico con i totali e i
+          saldi stampati sull'estratto), oppure l'export CSV o camt.053 di e-finance. <b>Revolut</b>: dall'app, Estratto conto → Excel/CSV; se hai più valute ogni valuta
+          diventa un conto separato e i cambi tra le tue tasche non contano come spese. Funziona con qualsiasi banca o app che esporti
+          CSV o camt (anche dentro uno ZIP). Reimportare lo stesso file non crea doppioni.</p>
+        <form class="form-grid" id="csv-form">
+          <label>File <input type="file" name="file" accept=".pdf,.csv,.txt,.xml,.zip" required></label>
+          <label>Nome conto <input name="account_name" required placeholder="es. PostFinance conto privato"></label>
+          <label>Istituto/App <input name="institution" placeholder="es. PostFinance"></label>
+          <label>Saldo attuale (facoltativo) <input name="balance" type="number" step="0.01"></label>
+          <button class="btn primary" type="submit">Importa</button>
+        </form>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ============ J.A.R.V.I.S. ============ -->
+<aside class="jarvis" id="jarvis">
+  <button class="jarvis-toggle" id="jarvis-toggle" aria-expanded="true">
+    <span class="j-dot"></span> J.A.R.V.I.S. <span class="j-state" id="j-state">online</span>
+  </button>
+  <div class="jarvis-body">
+    <div class="jarvis-log" id="jarvis-log" aria-live="polite"></div>
+    <div class="jarvis-quick">
+      <button data-cmd="riepilogo">Riepilogo</button><button data-cmd="uscite dubbie">Uscite dubbie</button>
+      <button data-cmd="abbonamenti">Abbonamenti</button><button data-cmd="obiettivi">Obiettivi</button>
+    </div>
+    <form class="jarvis-input" id="jarvis-form">
+      <button type="button" class="icon-btn" id="btn-mic" title="Parla (it-IT)">🎙</button>
+      <input id="jarvis-text" autocomplete="off" placeholder="Chiedi a J.A.R.V.I.S.… (es. posso permettermi 300 euro?)">
+      <button type="button" class="icon-btn" id="btn-voice" title="Risposte vocali" aria-pressed="false">🔈</button>
+      <button class="btn primary" type="submit">Invia</button>
+    </form>
+  </div>
+</aside>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+<div class="toast" id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
